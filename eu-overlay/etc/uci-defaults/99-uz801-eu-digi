@@ -1,0 +1,45 @@
+#!/bin/sh
+# Defaults for a clean UZ801 EU/DIGI installation only.
+set -e
+case "$(cat /tmp/sysinfo/board_name 2>/dev/null)" in
+  yiming,uz801-v3|yiming,uz801v3) ;;
+  *) exit 0 ;;
+esac
+uci set network.lan.ipaddr='192.168.40.1'
+uci set network.lan.netmask='255.255.255.240'
+uci set dhcp.lan.start='2'
+uci set dhcp.lan.limit='13'
+uci set network.modem=interface
+uci set network.modem.proto='modemmanager'
+uci set network.modem.device='qcom-soc'
+uci set network.modem.apn='internet'
+uci set network.modem.allowedmode='4g'
+uci -q delete network.modem.preferredmode || true
+uci -q delete network.modem.plmn || true
+uci set network.modem.iptype='ipv4'
+uci set network.modem.allow_roaming='1'
+uci set network.modem.auto='1'
+uci set network.modem.defaultroute='1'
+uci -q delete network.modem.allowedauth || true
+uci set network.modem.allowedauth='none'
+# Reuse existing WAN zone; ensure modem is assigned once.
+i=0
+while uci -q get "firewall.@zone[$i].name" >/dev/null; do
+  zone="firewall.@zone[$i]"
+  if [ "$(uci get "$zone.name")" = wan ]; then
+    uci -q del_list "$zone.network=modem" || true
+    uci add_list "$zone.network=modem"
+    uci set "$zone.masq=1"
+    break
+  fi
+  i=$((i + 1))
+done
+for radio in $(uci show wireless 2>/dev/null | sed -n 's/^wireless\.\([^=]*\)=wifi-device$/\1/p'); do
+  uci set "wireless.$radio.country=PT"
+done
+uci commit network
+uci commit dhcp
+uci commit firewall
+uci -q commit wireless || true
+logger -t uz801-eu-digi 'EU/DIGI defaults applied (LTE, IPv4, APN internet)'
+exit 0
