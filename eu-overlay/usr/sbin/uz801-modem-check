@@ -1,0 +1,30 @@
+#!/bin/sh
+# Safe status report: no provisioning, PIN attempts, resets, or raw writes.
+echo '=== UZ801 EU/DIGI ==='
+cat /proc/sys/kernel/random/boot_id
+uptime
+echo '=== MCFG ==='
+sha256sum /lib/firmware/MCFG_SW.MBN 2>/dev/null || true
+echo '=== MODEM MANAGER ==='
+mmcli -L
+for modem in $(mmcli -L 2>/dev/null | sed -n 's@.*Modem/\([0-9][0-9]*\).*@\1@p'); do
+  mmcli -m "$modem" -K 2>/dev/null | grep -E '^modem\.(generic\.(state|state-failed-reason|access-technologies|signal-quality)|3gpp\.(registration-state|operator-code|operator-name))' || true
+done
+echo '=== WAN ==='
+ifstatus modem
+echo '=== ROUTE ==='
+ip -4 route
+echo '=== MODEM STORAGE SERVICE ==='
+ps w | grep '[r]mtfs'
+if [ "${1:-}" = '--isolated' ]; then
+  if pidof ModemManager >/dev/null; then
+    echo 'Stop modem interface and ModemManager before direct QMI queries.'
+    exit 2
+  fi
+  QMI=/dev/wwan0qmi0
+  [ -c "$QMI" ] || { echo 'QMI device unavailable'; exit 1; }
+  qmicli -d "$QMI" --dms-get-operating-mode
+  qmicli -d "$QMI" --uim-get-card-status
+  qmicli -d "$QMI" --nas-get-serving-system
+  qmicli -d "$QMI" --pdc-list-configs=software
+fi
