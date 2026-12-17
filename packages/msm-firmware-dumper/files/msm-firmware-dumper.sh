@@ -6,7 +6,15 @@
 
 set -e
 DEFAULT_FLAG="/lib/firmware/DUMPED"
-DEFAULT_MCFG_PATH="image/modem_pr/mcfg/configs/mcfg_sw/generic/common/row/gen_3gpp"
+FALLBACK_MCFG_PATH="image/modem_pr/mcfg/configs/mcfg_sw/generic/common/row/gen_3gpp"
+DEFAULT_MCFG_PATH="$FALLBACK_MCFG_PATH"
+case "$(cat /tmp/sysinfo/board_name 2>/dev/null || true)" in
+  yiming,uz801-v3|yiming,uz801v3)
+    # European test profile from this device's own modem partition.
+    # EE is NOT a DIGI-specific profile.
+    DEFAULT_MCFG_PATH="image/modem_pr/mcfg/configs/mcfg_sw/generic/eu/ee/commerci"
+    ;;
+esac
 
 MARKER="${FLAG:-$DEFAULT_FLAG}"
 [ -f "$MARKER" ] && exit 0
@@ -22,10 +30,19 @@ log "start (marker not present)"
 # Prepare mount points and target
 mkdir -p "$MNT/modem" "$MNT/persist" "$FW/wlan/prima"
 
+cleanup() {
+  umount "$MNT/modem" 2>/dev/null || true
+  umount "$MNT/persist" 2>/dev/null || true
+  rmdir "$MNT/persist" "$MNT/modem" 2>/dev/null || true
+}
+trap cleanup EXIT
 # Mount partitions read-only (adjust device nodes if needed)
-mount -t vfat -o ro,nosuid,nodev,noexec,iocharset=iso8859-1,codepage=437 /dev/mmcblk0p3 "$MNT/modem" 2>/dev/null || log "WARN: modem mount failed"
-mount -t ext4 -o ro,nosuid,nodev,noexec /dev/mmcblk0p6 "$MNT/persist" 2>/dev/null || log "WARN: persist mount failed"
+mount -t vfat -o ro,nosuid,nodev,noexec,iocharset=iso8859-1,codepage=437 /dev/mmcblk0p3 "$MNT/modem" 2>/dev/null || { log "ERROR: modem mount failed"; exit 1; }
+mount -t ext4 -o ro,noload,nosuid,nodev,noexec /dev/mmcblk0p6 "$MNT/persist" 2>/dev/null || log "WARN: persist mount failed"
 
+[ -s "$MNT/modem/image/modem.mdt" ] || {
+  log "ERROR: required modem firmware missing"; exit 1;
+}
 # Copy if exists!
 copy_if() {
   src="$1"; dst="$2"
@@ -49,7 +66,11 @@ copy_if "$MNT/modem/image/wlan/prima/WCNSS_qcom_wlan_nv.bin" "$FW/wlan/prima/WCN
 copy_if "$MNT/modem/image/wlan/prima/WCNSS_cfg.dat" "$FW/wlan/prima/WCNSS_cfg.dat"
 copy_if "$MNT/modem/image/wlan/prima/WCNSS_qcom_cfg.ini" "$FW/wlan/prima/WCNSS_qcom_cfg.ini"
 
-# MCFG handling:
+# MCFG handling: use generic fallback only for automatic selection.
+if [ ! -f "$MNT/modem/$MCFG_REL/mcfg_sw.mbn" ] && [ -z "${MCFG_PATH:-}" ]; then
+  log "WARN: European profile unavailable; using generic fallback"
+  MCFG_REL="$FALLBACK_MCFG_PATH"
+fi
 if [ -f "$MNT/modem/$MCFG_REL/mcfg_sw.mbn" ]; then
   cp -af "$MNT/modem/$MCFG_REL/mcfg_sw.mbn" "$FW/MCFG_SW.MBN" && log "MCFG from modem:$MCFG_REL"
 else
@@ -61,10 +82,10 @@ fi
 
 sync
 
-# Unmount and cleanup
-umount "$MNT/modem" 2>/dev/null || true
-umount "$MNT/persist" 2>/dev/null || true
-rmdir "$MNT/persist" "$MNT/modem" 2>/dev/null || true
+# Record exactly what was selected, without publishing any radio identities.
+[ ! -f "$FW/MCFG_SW.MBN" ] || log "$(sha256sum "$FW/MCFG_SW.MBN")"
+cleanup
+trap - EXIT
 
 # Set marker and reboot once
 touch "$MARKER"
